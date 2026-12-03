@@ -1,0 +1,82 @@
+- name: Execute automated Node.js application tests
+  hosts: webservers
+  become: true
+
+  vars:
+    app_source: /root/nodejs-devops-app
+    test_destination: /opt/nodejs-devops-test
+
+  tasks:
+
+    - name: Create isolated testing directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+      loop:
+        - "{{ test_destination }}"
+        - "{{ test_destination }}/src"
+        - "{{ test_destination }}/test"
+
+    - name: Copy application and test files
+      ansible.builtin.copy:
+        src: "{{ app_source }}/{{ item }}"
+        dest: "{{ test_destination }}/{{ item }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      loop:
+        - package.json
+        - package-lock.json
+        - src/app.js
+        - src/server.js
+        - test/app.test.js
+
+    - name: Execute tests inside temporary Node.js container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --memory=512m
+          - --cpus=0.5
+          - --user=1000:1000
+          - --security-opt=no-new-privileges:true
+          - --cap-drop=ALL
+          - -e
+          - HOME=/tmp
+          - -v
+          - "{{ test_destination }}:/app:ro"
+          - -w
+          - /tmp
+          - node:24-bookworm-slim
+          - sh
+          - -c
+          - >-
+            mkdir -p /tmp/project &&
+            cp -r /app/. /tmp/project/ &&
+            cd /tmp/project &&
+            npm ci --no-audit --no-fund &&
+            npm run check &&
+            npm test
+      register: test_result
+      changed_when: false
+      failed_when: false
+
+    - name: Display automated test output
+      ansible.builtin.debug:
+        var: test_result.stdout_lines
+
+    - name: Display test error output
+      ansible.builtin.debug:
+        var: test_result.stderr_lines
+      when: test_result.stderr | length > 0
+
+    - name: Validate test execution result
+      ansible.builtin.assert:
+        that:
+          - test_result.rc == 0
+        success_msg: "All application validation commands passed."
+        fail_msg: "Application testing failed. Review the test output."

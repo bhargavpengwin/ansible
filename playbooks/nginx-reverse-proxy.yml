@@ -1,0 +1,43 @@
+- name: Configure Nginx reverse proxy
+  hosts: webservers
+  become: true
+
+  tasks:
+    - name: Copy Nginx application configuration
+      ansible.builtin.copy:
+        src: ../files/nginx/nodejs-devops-app.conf
+        dest: /etc/nginx/sites-available/nodejs-devops-app
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Reload Nginx
+
+    - name: Disable default Nginx website
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload Nginx
+
+    - name: Enable Node.js application website
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/nodejs-devops-app
+        dest: /etc/nginx/sites-enabled/nodejs-devops-app
+        state: link
+      notify: Reload Nginx
+
+    - name: Validate Nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Ensure Nginx is running and enabled
+      ansible.builtin.systemd:
+        name: nginx
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Reload Nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: reloaded
+

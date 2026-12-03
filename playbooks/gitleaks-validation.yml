@@ -1,0 +1,131 @@
+- name: Validate Gitleaks secret detection
+  hosts: webservers
+  become: true
+
+  vars:
+    gitleaks_image: "ghcr.io/gitleaks/gitleaks:v8.24.3"
+
+  tasks:
+    - name: Pull Gitleaks Docker image
+      ansible.builtin.command:
+        cmd: "docker pull {{ gitleaks_image }}"
+
+    - name: Create temporary validation directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: gitleaks-validation-
+      register: validation_dir
+
+    - name: Execute isolated Gitleaks validation
+      block:
+
+        - name: Create clean test directory
+          ansible.builtin.file:
+            path: "{{ validation_dir.path }}/clean"
+            state: directory
+            mode: "0755"
+
+        - name: Create synthetic test directory
+          ansible.builtin.file:
+            path: "{{ validation_dir.path }}/synthetic"
+            state: directory
+            mode: "0755"
+
+        - name: Create clean test fixture
+          ansible.builtin.copy:
+            dest: "{{ validation_dir.path }}/clean/app.txt"
+            content: |
+              APP_NAME=nodejs-devops-app
+              APP_ENV=development
+              PORT=3000
+            mode: "0644"
+
+        - name: Create synthetic secret fixture
+          ansible.builtin.copy:
+            dest: "{{ validation_dir.path }}/synthetic/test.txt"
+            content: |
+              password = "X7mQ9vL2kR8sN4pW6zT3"
+            mode: "0644"
+
+        - name: Scan clean test fixture
+          ansible.builtin.command:
+            cmd: >
+              docker run --rm
+              --memory=256m
+              --cpus=0.5
+              --network=none
+              --security-opt=no-new-privileges:true
+              --cap-drop=ALL
+              -v {{ validation_dir.path }}/clean:/scan:ro
+              {{ gitleaks_image }}
+              dir /scan
+              --redact=100
+              --exit-code=42
+          register: clean_scan
+          changed_when: false
+          failed_when: false
+
+        - name: Display clean scan result
+          ansible.builtin.debug:
+            msg:
+              - "Exit code: {{ clean_scan.rc }}"
+              - "{{ clean_scan.stderr }}"
+
+        - name: Verify clean fixture passes
+          ansible.builtin.assert:
+            that:
+              - clean_scan.rc == 0
+            success_msg: "Clean fixture passed successfully"
+            fail_msg: "Clean fixture scan failed"
+
+        - name: Scan synthetic secret fixture
+          ansible.builtin.command:
+            cmd: >
+              docker run --rm
+              --memory=256m
+              --cpus=0.5
+              --network=none
+              --security-opt=no-new-privileges:true
+              --cap-drop=ALL
+              -v {{ validation_dir.path }}/synthetic:/scan:ro
+              {{ gitleaks_image }}
+              dir /scan
+              --redact=100
+              --exit-code=42
+          register: secret_scan
+          changed_when: false
+          failed_when: false
+
+        - name: Display synthetic secret scan result
+          ansible.builtin.debug:
+            msg:
+              - "Exit code: {{ secret_scan.rc }}"
+              - "{{ secret_scan.stderr }}"
+
+        - name: Verify synthetic secret detection
+          ansible.builtin.assert:
+            that:
+              - secret_scan.rc == 42
+            success_msg: "Gitleaks detected the synthetic secret"
+            fail_msg: "Expected secret detection was not confirmed"
+
+      always:
+
+        - name: Remove temporary validation directory
+          ansible.builtin.file:
+            path: "{{ validation_dir.path }}"
+            state: absent
+
+        - name: Verify existing application health
+          ansible.builtin.uri:
+            url: http://127.0.0.1/health
+            method: GET
+            status_code: 200
+          register: application_health
+
+        - name: Confirm existing application is healthy
+          ansible.builtin.assert:
+            that:
+              - application_health.json.status == "healthy"
+            success_msg: "Existing application remains healthy"
+

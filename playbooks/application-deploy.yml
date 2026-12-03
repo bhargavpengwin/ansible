@@ -1,0 +1,52 @@
+- name: Deploy Node.js application source code
+  hosts: webservers
+  become: true
+
+  vars:
+    app_source: /root/nodejs-devops-app
+    app_destination: /opt/nodejs-devops-app
+
+  tasks:
+    - name: Create application deployment directory
+      ansible.builtin.file:
+        path: "{{ app_destination }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Create application source directory
+      ansible.builtin.file:
+        path: "{{ app_destination }}/src"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Copy application files
+      ansible.builtin.copy:
+        src: "{{ app_source }}/{{ item }}"
+        dest: "{{ app_destination }}/{{ item }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      loop:
+        - package.json
+        - package-lock.json
+        - src/app.js
+        - Dockerfile
+        - compose.yaml
+        - .dockerignore
+        - .gitignore
+        - .env.example
+
+    - name: Copy environment configuration securely
+      ansible.builtin.copy:
+        src: "{{ app_source }}/.env"
+        dest: "{{ app_destination }}/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0600'
+      no_log: true
+      diff: false
+

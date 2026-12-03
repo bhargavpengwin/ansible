@@ -1,0 +1,166 @@
+- name: Validate updated application Docker image
+  hosts: webservers
+  become: true
+
+  vars:
+    app_source: /root/nodejs-devops-app
+    test_destination: /opt/nodejs-devops-test
+    validation_image: nodejs-devops-app:test-validation
+    validation_container: nodejs-devops-validation
+
+  tasks:
+
+    - name: Copy Docker build configuration
+      ansible.builtin.copy:
+        src: "{{ app_source }}/{{ item }}"
+        dest: "{{ test_destination }}/{{ item }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      loop:
+        - Dockerfile
+        - .dockerignore
+
+    - name: Build validation Docker image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - build
+          - -t
+          - "{{ validation_image }}"
+          - "{{ test_destination }}"
+      register: build_result
+
+    - name: Display Docker build output
+      ansible.builtin.debug:
+        var: build_result.stderr_lines
+
+    - name: Validate application container
+      block:
+
+        - name: Start isolated validation container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - -d
+              - --name
+              - "{{ validation_container }}"
+              - --memory=512m
+              - --cpus=0.5
+              - --security-opt=no-new-privileges:true
+              - --cap-drop=ALL
+              - -e
+              - APP_ENV=validation
+              - "{{ validation_image }}"
+          register: validation_start
+
+        - name: Wait for Docker health check
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - "{% raw %}{{.State.Health.Status}}{% endraw %}"
+              - "{{ validation_container }}"
+          register: health_result
+          until: health_result.stdout == "healthy"
+          retries: 20
+          delay: 5
+          changed_when: false
+
+        - name: Verify application health endpoint
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - "{{ validation_container }}"
+              - node
+              - -e
+              - >-
+                fetch('http://127.0.0.1:3000/health')
+                .then(async r => {
+                  const data = await r.json();
+                  console.log(JSON.stringify(data));
+                  if (!r.ok || data.status !== 'healthy')
+                    process.exit(1);
+                })
+                .catch(() => process.exit(1));
+          register: endpoint_result
+          changed_when: false
+
+        - name: Display application health response
+          ansible.builtin.debug:
+            var: endpoint_result.stdout
+
+        - name: Verify non-root container user
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - "{{ validation_container }}"
+              - id
+              - -u
+          register: container_user
+          changed_when: false
+
+        - name: Validate non-root execution
+          ansible.builtin.assert:
+            that:
+              - container_user.stdout | int > 0
+            success_msg: "Application is running as a non-root user."
+
+        - name: Gracefully stop validation container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - stop
+              - -t
+              - "15"
+              - "{{ validation_container }}"
+
+        - name: Collect application lifecycle logs
+          ansible.builtin.command:
+            argv:
+              - docker
+              - logs
+              - "{{ validation_container }}"
+          register: application_logs
+          changed_when: false
+
+        - name: Display application lifecycle logs
+          ansible.builtin.debug:
+            var: application_logs.stdout_lines
+
+        - name: Verify graceful shutdown
+          ansible.builtin.assert:
+            that:
+              - "'Application stopped successfully' in application_logs.stdout"
+            success_msg: "Graceful shutdown validated successfully."
+
+      always:
+
+        - name: Remove temporary validation container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - rm
+              - -f
+              - "{{ validation_container }}"
+          when:
+            - validation_start is defined
+            - validation_start.rc | default(1) == 0
+
+    - name: Verify existing application health
+      ansible.builtin.uri:
+        url: http://127.0.0.1/health
+        method: GET
+        status_code: 200
+        return_content: true
+      register: existing_health
+
+    - name: Confirm existing application is healthy
+      ansible.builtin.assert:
+        that:
+          - existing_health.json.status == "healthy"
+        success_msg: "Existing application remains healthy."
